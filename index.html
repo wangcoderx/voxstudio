@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VoxStudio · 声音克隆</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/style.css">
+<script type="module" src="/app.js"></script>
+</head>
+<body>
+<header><nav>
+  <div class="logo"><span class="mark"><i></i><i></i><i></i><i></i><i></i></span>VoxStudio</div>
+  <div class="row navtools">
+    <button id="history" class="flat"><i data-icon="history"></i>生成历史</button>
+    <span class="divider"></span><button id="help" aria-label="使用帮助" title="使用帮助"><i data-icon="help"></i></button>
+  </div>
+</nav></header>
+<main>
+  <div class="headline row">
+    <h1>声音克隆</h1>
+    <div class="engine row"><span id="online"></span><span id="status">正在连接引擎</span><span class="divider"></span>VoxCPM2</div>
+  </div>
+  <div class="layout">
+    <article id="origin">
+      <div class="row between">
+        <h2><i data-icon="mic"></i>原始声音</h2>
+        <div class="row tools">
+          <button class="outline" id="record"><i data-icon="record"></i>录音</button>
+          <button class="outline" id="upload"><i data-icon="upload"></i>上传音频</button>
+          <input id="soundFile" type="file" hidden accept="audio/*,.m4a,.webm,.flac">
+        </div>
+      </div>
+      <div id="voices" role="group" aria-label="选择参考音色" hidden></div>
+      <div class="sample" id="sample">
+        <div id="refView" hidden>
+          <div class="row filename"><i data-icon="file"></i><span id="fileName"></span><button id="remove" aria-label="移除音频" title="移除音频"><i data-icon="x"></i></button></div>
+          <div class="row reference">
+            <button class="round" id="refPlay" aria-label="播放原始声音"><i data-icon="play"></i></button>
+            <div class="waveSeek"><canvas id="bars"></canvas><input type="range" id="refSeek" aria-label="原声播放进度" min="0" max="1000" value="0"></div>
+            <span id="refTime" class="clock"></span>
+          </div>
+        </div>
+        <button id="drop" hidden><i data-icon="cloud"></i><strong>拖入音频或点击上传</strong><small>建议使用 5–15 秒清晰人声</small></button>
+        <div id="recording" hidden><span class="recordDot"></span><b id="timer">00:00</b><button id="stop">结束录音</button><button id="discard">取消</button></div>
+        <div id="preparing">正在读取音频…</div>
+      </div>
+      <div class="row between texthead">
+        <h2><i data-icon="type"></i>朗读文本</h2>
+        <div class="row tools">
+          <button class="outline live" id="live" aria-pressed="false" title="开启后，输入停顿约 0.6 秒自动试听"><i data-icon="live"></i><span id="liveLabel">实时朗读</span></button>
+          <button class="flat accent" id="import"><i data-icon="import"></i>导入文本</button>
+        </div>
+        <input type="file" id="textFile" hidden accept=".txt,.md,text/plain,text/markdown">
+      </div>
+      <div class="languages row">
+        <label class="row"><i data-icon="globe"></i><select id="source" aria-label="原文语言"><option value="auto">自动识别</option></select></label>
+        <i data-icon="arrow"></i>
+        <label class="row"><i data-icon="translate"></i><select id="target" aria-label="翻译及朗读语言"><option value="">原文朗读</option></select></label>
+      </div>
+      <div id="editor">
+        <textarea id="text" dir="auto" aria-label="朗读文本" placeholder="输入或粘贴想让克隆声音朗读的文字…" maxlength="2000" spellcheck="false"></textarea>
+        <div class="row between hints"><span id="detected"></span><span id="liveStatus" role="status"></span><span id="count"></span></div>
+        <div id="translation" hidden>
+          <div class="row between hints"><label for="translated" id="targetTitle"></label><button class="accent" id="retry"><i data-icon="retry"></i>重新翻译</button></div>
+          <textarea id="translated" rows="2" aria-label="译文" dir="auto" spellcheck="false"></textarea>
+          <div class="row between hints"><span id="translationStatus" role="status"></span><span id="translatedCount"></span></div>
+        </div>
+      </div>
+      <button class="primary action" id="generate" disabled><i data-icon="spark"></i>开始克隆</button>
+    </article>
+    <article id="result">
+      <div class="row between resulthead">
+        <h2><i data-icon="wave"></i>克隆结果<span id="resultVoice"></span></h2>
+        <div id="format"><span id="resultLang"></span>WAV<span>·</span>48 kHz</div>
+      </div>
+      <div class="visual">
+        <canvas id="art" aria-hidden="true"></canvas>
+        <div id="message" aria-live="polite" hidden></div>
+      </div>
+      <div id="player">
+        <div class="timeline">
+          <input type="range" id="seek" aria-label="克隆声音播放进度" value="0" min="0" max="1000">
+          <div class="row between clock"><span id="elapsed">00:00</span><span id="duration">00:00</span></div>
+        </div>
+        <div class="controls row between">
+          <button id="speed" title="切换播放速度" aria-label="切换播放速度">1.0×</button>
+          <div class="row center">
+            <button id="back" aria-label="后退五秒" title="后退 5 秒"><i data-icon="back"></i></button>
+            <button class="round" id="play" aria-label="播放克隆声音"><i data-icon="play"></i></button>
+            <button id="forward" aria-label="前进五秒" title="前进 5 秒"><i data-icon="forward"></i></button>
+          </div>
+          <div class="volume"><button id="mute" title="静音" aria-label="静音"><i data-icon="sound"></i></button>
+            <div><input type="range" min="0" max="100" value="100" id="volume" aria-label="音量"></div>
+          </div>
+        </div>
+      </div>
+      <button class="secondary action" id="download"><i data-icon="download"></i>选择音色并导出</button>
+    </article>
+  </div>
+  <footer class="row"><i data-icon="lock"></i>音频与文本仅在本机处理</footer>
+</main>
+<dialog id="dialog"><div class="row between"><h2 id="dialogTitle"></h2><button aria-label="关闭" id="close"><i data-icon="x"></i></button></div><div id="content"></div></dialog>
+<div id="toast" role="status" hidden></div>
+</body>
+</html>
