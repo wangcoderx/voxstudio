@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # 此文件由其他脚本加载，统一配置部署路径及锁定版本。
-VOLUME="${VOXCPM_VOLUME:-/Volumes/VoxCPMData}"
+VOLUME="${VOXCPM_VOLUME:-$HOME/VoxCPM2Data}"
 ROOT="$VOLUME/VoxCPM2"
 ENGINE="$ROOT/engine/llama.cpp-omni"
 BUILD="$ENGINE/build"
+ENGINE_BIN="$ROOT/engine/bin"
 MODELS="$ROOT/models"
 VOICE_DIR="$ROOT/voices"
 OUTPUT_DIR="$ROOT/outputs"
 TEMP_DIR="$ROOT/tmp"
+SNIPPET_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 ENGINE_URL="https://github.com/tc-mb/llama.cpp-omni.git"
 ENGINE_REV="d999174973c6e35054779af91d7641c23f7dcfab"
@@ -17,7 +19,13 @@ BASE_NAME="VoxCPM2-BaseLM-Q8_0.gguf"
 ACOUSTIC_NAME="VoxCPM2-Acoustic-F16.gguf"
 BASE_MODEL="$MODELS/$BASE_NAME"
 ACOUSTIC_MODEL="$MODELS/$ACOUSTIC_NAME"
-CLI="$BUILD/bin/voxcpm2-cli"
+if [[ -x "$ENGINE_BIN/voxcpm2-cli" ]]; then
+    CLI="$ENGINE_BIN/voxcpm2-cli"
+else
+    CLI="$BUILD/bin/voxcpm2-cli"
+fi
+ENGINE_BUNDLE_NAME="voxcpm2-engine-${ENGINE_REV:0:8}-macos-arm64.tar.gz"
+ENGINE_BUNDLE_URL="${VOXCPM_ENGINE_BUNDLE_URL:-https://github.com/wangcoderx/voxstudio/releases/download/v0.2.0/$ENGINE_BUNDLE_NAME}"
 
 fail() {
     printf '错误：%s\n' "$*" >&2
@@ -25,21 +33,21 @@ fail() {
 }
 
 require_volume() {
-    local mount_point
-    mount_point="$(/usr/sbin/diskutil info -plist "$VOLUME" 2>/dev/null |
-        /usr/bin/plutil -extract MountPoint raw -o - - 2>/dev/null)" ||
-        fail "外置卷未挂载：$VOLUME"
-    [[ "$mount_point" == "$VOLUME" && -d "$VOLUME" && -w "$VOLUME" ]] ||
-        fail "预期外置卷不可写或挂载点不一致：$VOLUME"
+    [[ -d "$VOLUME" && -w "$VOLUME" ]] || {
+        mkdir -p "$VOLUME" 2>/dev/null || true
+        [[ -d "$VOLUME" && -w "$VOLUME" ]] ||
+            fail "数据目录不可写：$VOLUME（可设置 VOXCPM_VOLUME 指向有空间的磁盘）"
+    }
 }
 
 require_ready() {
     require_volume
-    [[ -x "$CLI" ]] || fail "请先执行 04_build.sh"
+    [[ -x "$CLI" ]] ||
+        fail "缺少推理引擎，请先运行 deploy/quick_start.sh（或 deploy/install_engine_bundle.sh）"
     [[ -s "$BASE_MODEL" && -s "$ACOUSTIC_MODEL" ]] ||
-        fail "请先执行 03_download_models.sh"
-    [[ -d "$TEMP_DIR" && -d "$OUTPUT_DIR" ]] || fail "请先执行 01_prepare.sh"
-    command -v ffprobe >/dev/null || fail "缺少 ffprobe，请检查 FFmpeg"
+        fail "缺少 VoxCPM2 模型，请在网页点击“下载模型”或执行 03_download_models.sh"
+    [[ -d "$TEMP_DIR" && -d "$OUTPUT_DIR" ]] || fail "请先执行 deploy/quick_start.sh 或 01_prepare.sh"
+    command -v ffprobe >/dev/null || fail "缺少 ffprobe，请先安装 FFmpeg：brew install ffmpeg"
     export TMPDIR="$TEMP_DIR/"
 }
 

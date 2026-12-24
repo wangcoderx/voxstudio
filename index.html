@@ -20,6 +20,19 @@
     <h1>声音克隆</h1>
     <div class="engine row"><span id="online"></span><span id="status">正在连接引擎</span><span class="divider"></span>VoxCPM2</div>
   </div>
+  <section id="setup" hidden>
+    <div class="row between setupHead">
+      <div>
+        <h2><i data-icon="download"></i>首次设置</h2>
+        <p id="setupText">本地推理需要两份 VoxCPM2 模型（共 3.55 GB），下载后可离线使用。</p>
+      </div>
+      <button id="setupStart" class="primary action">下载模型</button>
+    </div>
+    <div id="setupProgress" hidden>
+      <div class="setupTrack"><div id="setupBar"></div></div>
+      <div class="row between setupMeta"><span id="setupStatus"></span><button id="setupCancel" class="outline">暂停</button></div>
+    </div>
+  </section>
   <div class="layout">
     <article id="origin">
       <div class="row between">
@@ -56,6 +69,7 @@
         <label class="row"><i data-icon="globe"></i><select id="source" aria-label="原文语言"><option value="auto">自动识别</option></select></label>
         <i data-icon="arrow"></i>
         <label class="row"><i data-icon="translate"></i><select id="target" aria-label="翻译及朗读语言"><option value="">原文朗读</option></select></label>
+        <span id="translateHint" role="status" hidden></span>
       </div>
       <div id="editor">
         <textarea id="text" dir="auto" aria-label="朗读文本" placeholder="输入或粘贴想让克隆声音朗读的文字…" maxlength="2000" spellcheck="false"></textarea>
@@ -71,7 +85,7 @@
     <article id="result">
       <div class="row between resulthead">
         <h2><i data-icon="wave"></i>克隆结果<span id="resultVoice"></span></h2>
-        <div id="format"><span id="resultLang"></span>WAV<span>·</span>48 kHz</div>
+        <div id="format"><span id="resultLang"></span><select id="outFormat" aria-label="导出格式" title="导出格式"><option value="wav">WAV</option><option value="mp3">MP3</option><option value="flac">FLAC</option><option value="m4a">M4A</option></select><span>·</span><select id="outRate" aria-label="导出采样率" title="导出采样率"><option value="48000">48 kHz</option><option value="44100">44.1 kHz</option><option value="24000">24 kHz</option><option value="16000">16 kHz</option></select></div>
       </div>
       <div class="visual">
         <canvas id="art" aria-hidden="true"></canvas>

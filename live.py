@@ -42,11 +42,20 @@ class Live:
             buf.extend(part)
         return buf
 
+    def worker(self):
+        local = Path(__file__).with_name('live-worker')
+        if local.is_file():
+            return local
+        bundled = self.root/'engine/bin/live-worker'
+        if bundled.is_file():
+            return bundled
+        raise ValueError('实时朗读组件未安装，请先运行 deploy/quick_start.sh 或 python3 build_live.py。')
+
     def warm(self):
         if not self.proc or self.proc.poll() is not None:
             self.stop()
             models = self.root/'models'
-            self.proc = subprocess.Popen([Path(__file__).with_name('live-worker'),
+            self.proc = subprocess.Popen([self.worker(),
                 models/'VoxCPM2-BaseLM-Q8_0.gguf', models/'VoxCPM2-Acoustic-F16.gguf'],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
             if self.read(1) != b'\x01':

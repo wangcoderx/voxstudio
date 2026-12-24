@@ -39,6 +39,7 @@ const animate=drawVoice($('art'))
 const ref=new Audio(), result=new Audio()
 let samples, reference, output, busy=false, preparing=false, recorder, engineError, currentJob
 let voices=[],customVoices=[],activeVoice=null
+let translationReady=true,languagesReady=false,modelTimer
 let toastTimer
 function toast(message){
   $('toast').textContent=message
@@ -160,7 +161,10 @@ function render(){
   const {target,original,source}=meta()
   const value=$('translated').value
   const long=value.length>2000
-  for(const id of ['history','record','upload','remove','import','text','source','target']) $(id).disabled=locked
+  for(const id of ['history','record','upload','remove','import','text','source','target','outFormat','outRate']) $(id).disabled=locked
+  $('target').disabled=locked||!translationReady
+  $('translateHint').hidden=translationReady
+  $('translateHint').textContent=translationReady?'':'翻译组件未安装（可选，约 600 MB）：运行 deploy/07_install_translate.sh 后刷新页面'
   $('translation').hidden=!target
   $('editor').classList.toggle('bilingual',!!target)
   $('targetTitle').textContent=target?targets[target]+'译文':''
@@ -260,11 +264,23 @@ function setOutput(item){
   $('seek').style.setProperty('--pos','0%')
   render()
 }
-function saveResult(item){
-  const a=document.createElement('a')
-  a.href='/audio/'+item.id+'/result.wav'
-  a.download=['VoxStudio',item.voice||'自定义',item.translation?targets[item.translation.target]:'原文',item.id].join('-')+'.wav'
-  a.click()
+async function saveResult(item){
+  const format=$('outFormat').value, rate=Number($('outRate').value)
+  const base=['VoxStudio',item.voice||'自定义',item.translation?targets[item.translation.target]:'原文',item.id].join('-')
+  const link=document.createElement('a')
+  link.download=base+'-'+(rate/1000)+'k.'+format
+  if(format==='wav'&&rate===48000){
+    link.href='/audio/'+item.id+'/result.wav'
+    link.click()
+    return
+  }
+  toast('正在转换为 '+format.toUpperCase()+' · '+(rate/1000)+' kHz…')
+  const response=await fetch('/audio/'+item.id+'/export?format='+format+'&rate='+rate)
+  if(!response.ok) throw Error('导出失败，请检查 FFmpeg 与外置硬盘。')
+  const url=URL.createObjectURL(await response.blob())
+  link.href=url
+  link.click()
+  setTimeout(()=>URL.revokeObjectURL(url),10000)
 }
 function voiceButton(name){
   const btn=document.createElement('button')
@@ -411,7 +427,7 @@ $('download').onclick=async()=>{
   script.textContent=item.text
   const note=document.createElement('p')
   const draft=$('target').value?$('translated').value:$('text').value
-  note.textContent=draft.trim()===item.text?'按右侧结果的朗读稿导出 · 48 kHz WAV':'左侧内容已修改。此处导出下方朗读稿，如需新稿请先克隆。'
+  note.textContent=draft.trim()===item.text?'按右侧结果的朗读稿导出 · 格式与采样率见右上角':'左侧内容已修改。此处导出下方朗读稿，如需新稿请先克隆。'
   const pending=document.createElement('span')
   pending.textContent='正在查找已生成的音色…'
   $('content').append(note,script,pending)
@@ -436,17 +452,19 @@ $('download').onclick=async()=>{
     btn.onclick=async()=>{
       $('dialog').close()
       const sync=activeVoice===item.voice&&!!reference
-      if(available){
-        setOutput(available)
-        saveResult(available)
-        if(sync&&voice!==activeVoice) await chooseVoice(voice)
-        return
-      }
-      const created=await generate({voice,text:item.text,translation:item.translation})
-      if(created){
-        saveResult(created)
-        if(sync) await chooseVoice(voice)
-      }
+      try{
+        if(available){
+          setOutput(available)
+          await saveResult(available)
+          if(sync&&voice!==activeVoice) await chooseVoice(voice)
+          return
+        }
+        const created=await generate({voice,text:item.text,translation:item.translation})
+        if(created){
+          await saveResult(created)
+          if(sync) await chooseVoice(voice)
+        }
+      }catch(e){toast(e.message||'导出失败，请检查外置硬盘。')}
     }
     $('content').append(btn)
   }
@@ -647,7 +665,7 @@ $('dialog').onclick=e=>{
 }
 $('help').onclick=()=>{
   dialog('使用帮助')
-  $('content').innerHTML='<strong>准备原始声音</strong><p>在已配置的本地音色中选择，点击波形旁的播放键试听。也可以录制 5–15 秒清晰的单人讲话，或上传 WAV、MP3、M4A 等音频。录音满 15 秒自动结束。上传文件最大 50 MB、最长 10 分钟，超过 15 秒会自动截取约 11 秒。</p><strong>保存我的音色</strong><p>上传或录制好参考声音后，点击文件名旁的“保存音色”并命名，音频会保存到外置硬盘 VoxCPM2/voices/studio 目录，以后打开页面可直接在音色列表里选用，无需重新上传。保存的自定义音色可点击其右侧的 × 删除，同名保存时会询问是否覆盖。</p><strong>输入想听的内容</strong><p>直接输入文字，或导入 UTF-8 格式的 TXT、MD 文件。默认按原文朗读。要换语言，在右侧下拉框选择“翻译为越南语”等选项。短句识别有误时，请在左侧手动选择原文语言。</p><strong>检查译文</strong><p>本地 NLLB-200 会自动翻译。请核对人名、数字和语气，直接修改译文后再克隆。更改原文、语言或重新翻译会覆盖手动编辑。翻译模型仅限非商业使用（CC BY-NC 4.0）。</p><strong>实时朗读</strong><p>点击“实时朗读”后，输入或追加文字并在停顿约 0.6 秒后自动用所选音色试听。试听按句排队，不重复已播内容；修改已读文字、切换音色或关闭模式会停止过时的播放。开启时不会自动朗读已有稿件，翻译完成后朗读可编辑的译文。实时试听不写入生成历史，正式导出仍使用“开始克隆”。</p><strong>试听与下载</strong><p>点击开始克隆。长文会分段生成并自动拼接，下载为 48 kHz WAV。右侧保留最近一次完成的结果，修改输入后可再次生成。点击“选择音色并导出”，可按右侧已生成的朗读稿换音色下载。左侧修改过的稿件需先重新克隆。倍速仅用于试听。</p><strong>本地存储</strong><p>原文、朗读稿和对应的参考声音保存在外置硬盘 VoxCPM2/outputs 目录。请在使用时保持硬盘连接。</p>'
+  $('content').innerHTML='<strong>准备原始声音</strong><p>在已配置的本地音色中选择，点击波形旁的播放键试听。也可以录制 5–15 秒清晰的单人讲话，或上传 WAV、MP3、M4A 等音频。录音满 15 秒自动结束。上传文件最大 50 MB、最长 10 分钟，超过 15 秒会自动截取约 11 秒。</p><strong>保存我的音色</strong><p>上传或录制好参考声音后，点击文件名旁的“保存音色”并命名，音频会保存到外置硬盘 VoxCPM2/voices/studio 目录，以后打开页面可直接在音色列表里选用，无需重新上传。自定义音色可点击其右侧的 × 删除；Anh、Phoung、wang 为内置音色，不可删除或覆盖。</p><strong>输入想听的内容</strong><p>直接输入文字，或导入 UTF-8 格式的 TXT、MD 文件。默认按原文朗读。要换语言，在右侧下拉框选择“翻译为越南语”等选项。短句识别有误时，请在左侧手动选择原文语言。</p><strong>检查译文</strong><p>本地 NLLB-200 会自动翻译。请核对人名、数字和语气，直接修改译文后再克隆。更改原文、语言或重新翻译会覆盖手动编辑。翻译模型仅限非商业使用（CC BY-NC 4.0）。</p><strong>实时朗读</strong><p>点击“实时朗读”后，输入或追加文字并在停顿约 0.6 秒后自动用所选音色试听。试听按句排队，不重复已播内容；修改已读文字、切换音色或关闭模式会停止过时的播放。开启时不会自动朗读已有稿件，翻译完成后朗读可编辑的译文。实时试听不写入生成历史，正式导出仍使用“开始克隆”。</p><strong>试听与下载</strong><p>点击开始克隆。长文会分段生成并自动拼接。右上角可选择导出格式（WAV、MP3、FLAC、M4A）和采样率（48 / 44.1 / 24 / 16 kHz），下载时由本机 FFmpeg 自动转换，历史与试听仍使用 48 kHz 原始 WAV。右侧保留最近一次完成的结果，修改输入后可再次生成。点击“选择音色并导出”，可按右侧已生成的朗读稿换音色下载。左侧修改过的稿件需先重新克隆。倍速仅用于试听。</p><strong>本地存储</strong><p>原文、朗读稿和对应的参考声音保存在外置硬盘 VoxCPM2/outputs 目录。请在使用时保持硬盘连接。</p>'
 }
 $('history').onclick=async()=>{
   try{
@@ -671,16 +689,95 @@ $('history').onclick=async()=>{
     }
   }catch{toast('无法读取历史，请检查本地服务。')}
 }
+function modelSize(bytes){
+  return (Math.max(0,Number(bytes)||0)/1e9).toFixed(2)+' GB'
+}
+function applyState(state){
+  if(!languagesReady&&state.languages){
+    setupLanguages(state.languages)
+    languagesReady=true
+  }
+  setupVoices(state.voices||[],state.custom||[])
+  translationReady=state.translation?.ready!==false
+  engineError=state.error
+  $('online').classList.toggle('ready',!engineError)
+  $('status').textContent=engineError?'引擎不可用':'本地引擎就绪'
+}
+function drawSetupModels(info,state){
+  const error=state?.error||''
+  const run=info.download||{}
+  const running=['running','verifying','starting'].includes(run.state)
+  const show=!info.ready||(!!error&&info.ready)
+  $('setup').hidden=!show
+  if(!show){$('setupProgress').hidden=true;return}
+  if(!info.ready){
+    const remain=info.total-info.have
+    $('setupText').textContent='本地推理需要两份 VoxCPM2 模型（共 '+modelSize(info.total)+'），下载后可完全离线使用；支持断点续传与镜像回退。'+(error?' 当前引擎提示：'+error:'')
+    $('setupStart').hidden=false
+    $('setupStart').disabled=running
+    $('setupStart').textContent=running?'正在下载…':(info.have>0?'继续下载（剩余 '+modelSize(remain)+'）':'下载模型（'+modelSize(remain)+'）')
+    $('setupProgress').hidden=!(running||info.have>0||run.state==='error'||run.state==='cancelled')
+    const pct=info.total?Math.min(100,info.have/info.total*100):0
+    $('setupBar').style.width=pct.toFixed(1)+'%'
+    $('setupCancel').hidden=!running
+    const mirror=run.endpoint?run.endpoint.replace(/^https?:\/\//,''):''
+    $('setupStatus').textContent=running
+      ?(run.state==='verifying'?'正在校验 '+run.current+'…':'正在下载 '+(run.current||'模型')+(mirror?'（'+mirror+'）':'')+' · '+modelSize(info.have)+' / '+modelSize(info.total)+' · '+pct.toFixed(0)+'%')
+      :run.state==='error'?'下载失败：'+(run.error||'未知错误')+'（断点已保留，可继续下载）'
+      :run.state==='cancelled'?'已暂停，点击继续下载将从断点恢复'
+      :'已下载 '+modelSize(info.have)+' / '+modelSize(info.total)
+  }else{
+    $('setupText').textContent=error||'引擎尚未就绪。'
+    $('setupStart').hidden=true
+    $('setupProgress').hidden=true
+  }
+}
+async function refreshEngine(){
+  const state=await api('state')
+  applyState(state)
+  let info=null
+  try{info=await api('models')}catch{}
+  if(info) drawSetupModels(info,state)
+  return {state,info}
+}
+function watchModels(){
+  clearTimeout(modelTimer)
+  modelTimer=setTimeout(async()=>{
+    try{
+      const info=await api('models')
+      const state=await api('state')
+      applyState(state)
+      drawSetupModels(info,state)
+      if(info.ready){
+        await refreshEngine()
+        render()
+        if(!engineError) toast('模型下载完成，本地引擎就绪')
+        return
+      }
+      if(['running','verifying','starting'].includes(info.download?.state)) watchModels()
+    }catch{watchModels()}
+  },900)
+}
+$('setupStart').onclick=async()=>{
+  try{
+    const info=await api('models/download','{}')
+    drawSetupModels(info,null)
+    watchModels()
+  }catch(e){toast(e.message||'无法开始下载，请检查数据目录写入权限。')}
+}
+$('setupCancel').onclick=async()=>{
+  try{
+    const info=await api('models/cancel','{}')
+    const state=await api('state')
+    drawSetupModels(info,state)
+  }catch{}
+}
 async function init(){
   preparing=true;render()
   try{
-    const state=await api('state')
-    setupLanguages(state.languages)
-    setupVoices(state.voices,state.custom||[])
-    engineError=state.error
-    $('online').classList.toggle('ready',!engineError)
-    $('status').textContent=engineError?'引擎不可用':'本地引擎就绪'
-    if(engineError) toast(engineError)
+    const {state,info}=await refreshEngine()
+    if(info&&!info.ready&&['running','verifying','starting'].includes(info.download?.state)) watchModels()
+    if(state.error) toast(state.error)
     if(state.items.length) await restore(state.items[0])
     else if(voices.length) await chooseVoice(voices[0])
     if(state.job.state==='running') await watch(state.job.id,true)

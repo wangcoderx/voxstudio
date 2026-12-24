@@ -1,4 +1,5 @@
 """Local-only NLLB translation. Imports and model loading are deferred until first use."""
+import importlib.util
 import json
 import re
 import threading
@@ -22,6 +23,21 @@ tr:tur ug:uig uk:ukr ur:urd uz:uzn vi:vie xh:xho yo:yor zh:zho zu:zul dz:dzo rw:
 fo:fao lb:ltz ba:bak mt:mlt nn:nno oc:oci tg:tgk tk:tuk tt:tat
 """.split())
 guard = threading.Lock()
+
+
+REQUIRED_FILES = ('model.bin', 'sentencepiece.bpe.model', 'shared_vocabulary.json')
+REQUIRED_MODULES = ('ctranslate2', 'sentencepiece', 'py3langid')
+
+
+@lru_cache(maxsize=4)
+def status(path, modules=True):
+    # Cheap enough to call from /api/state; never imports the heavy engines.
+    missing = []
+    if not all((path / name).is_file() for name in REQUIRED_FILES):
+        missing.append('model')
+    if modules and any(importlib.util.find_spec(name) is None for name in REQUIRED_MODULES):
+        missing.append('python')
+    return dict(ready=not missing, missing=missing)
 
 
 @lru_cache(maxsize=1)
@@ -94,6 +110,10 @@ def segments(line, tokenizer):
 
 
 def translate(path, data):
+    state = status(path)
+    if not state['ready']:
+        detail = '翻译模型与依赖库' if state['missing'] == ['model', 'python'] else ('翻译模型' if 'model' in state['missing'] else 'Python 依赖')
+        raise ValueError(f'本地翻译组件未安装（缺少{detail}），可先按原文朗读，或运行 deploy/07_install_translate.sh 安装。')
     with guard:
         try:
             meta = validate(path, data)

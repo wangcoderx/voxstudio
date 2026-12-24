@@ -207,3 +207,20 @@ dialog::backdrop{background:#25254048;backdrop-filter:blur(4px)}
 #content #voiceName:focus{border-color:#a48bff;box-shadow:0 0 0 3px #7045ef14}
 .dialogActions{gap:10px;justify-content:flex-end;margin-top:18px}
 .dialogActions .action{height:40px;margin-top:0;padding:0 18px;font-size:14px;border-radius:10px}
+#format select{border:0;background:#f3efff;color:#6746d2;border-radius:7px;padding:2px 5px;font:inherit;font-weight:600;cursor:pointer;outline:none}
+#format select:hover{background:#eae3ff}
+#format select:focus-visible{outline:2px solid #ab92ff;outline-offset:1px}
+#format select:disabled{opacity:.5;cursor:default}
+#setup{margin-bottom:18px;padding:18px 22px;background:white;border:1px solid #e6e6f0;border-radius:18px;box-shadow:0 6px 24px #25226106}
+.setupHead{gap:16px;align-items:center}
+.setupHead p{font-size:13px;color:#63667c;line-height:1.7;margin-top:4px}
+#setupStart{height:40px;margin-top:0;padding:0 18px;font-size:14px;border-radius:10px;flex:none}
+#setupProgress{margin-top:14px}
+.setupTrack{height:6px;border-radius:6px;background:#eceaf8;overflow:hidden}
+#setupBar{height:100%;width:0;border-radius:6px;background:linear-gradient(90deg,#8056fa,#643bec);transition:width .35s}
+.setupMeta{margin-top:8px;gap:12px;font-size:12px;color:#757989}
+#setupStatus{min-width:0;overflow-wrap:anywhere}
+#setupCancel{height:28px;flex:none}
+.languages{flex-wrap:wrap}
+#translateHint{flex-basis:100%;font-size:12px;color:#a0662e}
+@media(max-width:470px){.setupHead{flex-wrap:wrap}#setupStart{width:100%}}

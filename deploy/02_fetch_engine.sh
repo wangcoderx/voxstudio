@@ -3,6 +3,7 @@ set -euo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/00_config.sh"
 
 require_volume
+command -v git >/dev/null || fail "从源码获取引擎需要 git：xcode-select --install"
 [[ -d "$ROOT/engine" && -d "$TEMP_DIR" ]] || fail "请先执行 01_prepare.sh"
 export TMPDIR="$TEMP_DIR/"
 

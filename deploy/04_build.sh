@@ -3,6 +3,8 @@ set -euo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/00_config.sh"
 
 require_volume
+xcode-select -p >/dev/null 2>&1 || fail "源码编译需要 Xcode Command Line Tools：xcode-select --install"
+command -v cmake >/dev/null || fail "源码编译需要 cmake：brew install cmake"
 [[ -d "$ENGINE/.git" && -d "$TEMP_DIR" ]] || fail "请先执行 02_fetch_engine.sh"
 [[ "$(git -C "$ENGINE" rev-parse HEAD)" == "$ENGINE_REV" ]] ||
     fail "引擎版本不匹配，请检查 02_fetch_engine.sh"

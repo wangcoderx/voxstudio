@@ -1,6 +1,7 @@
 """VoxStudio · Local VoxCPM2 interface for macOS."""
 import array
 import base64
+import hashlib
 import io
 import json
 import math
@@ -20,12 +21,31 @@ from live import Live
 from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import unquote
-from urllib.request import urlopen
+from urllib.parse import parse_qs, unquote
+from urllib.request import Request, urlopen
 
 APP = Path(__file__).resolve().parent
-VOLUME = Path(os.getenv('VOXCPM_VOLUME', '/Volumes/VoxCPMData'))
+
+
+def default_volume():
+    explicit = os.getenv('VOXCPM_VOLUME')
+    return Path(explicit) if explicit else Path.home() / 'VoxCPM2Data'
+
+
+VOLUME = default_volume()
 ROOT = VOLUME / 'VoxCPM2'
+MODEL_DIR = ROOT / 'models'
+MODEL_REPO = 'DennisHuang648/VoxCPM2-GGUF'
+MODEL_REV = '169f64d8b98bbaab1761e4ca3a83e6af653456cc'
+MODEL_FILES = (
+    ('VoxCPM2-BaseLM-Q8_0.gguf', 1727309920,
+     '0113177abd11303503bf0b705e1613ec5f0a8508cc74a7dfd0f99312b962a962'),
+    ('VoxCPM2-Acoustic-F16.gguf', 1825096352,
+     '5bde898488ad635ff55d24da53543768fa33d5e5cdc538ce190e5ef831038e85'),
+)
+MODEL_ENDPOINTS = tuple(dict.fromkeys(
+    [e.rstrip('/') for e in [os.getenv('VOXCPM_HF_ENDPOINT', '')] if e] +
+    ['https://hf-mirror.com', 'https://huggingface.co']))
 live = Live(ROOT)
 RESULTS = ROOT / 'outputs'
 PRESETS = ()
@@ -38,7 +58,7 @@ def voice_path(name):
 
 
 def voice_names():
-    # Reserved preset names come first, then user voices sorted by name.
+    # Presets keep their fixed order, then saved voices sorted by name.
     builtin = [name for name in PRESETS if voice_path(name).is_file()]
     custom = sorted(path.stem for path in VOICE_DIR.glob('*.wav')
                     if path.stem not in PRESETS and VOICE_NAME.fullmatch(path.stem))
@@ -50,26 +70,179 @@ ADDRESS = f'127.0.0.1:{PORT}'
 URL = 'http://' + ADDRESS
 os.environ['PATH'] = '/opt/homebrew/bin:/usr/local/bin:' + os.environ['PATH']
 PREVIEWS = []
+EXPORT_RATES = (16000, 24000, 44100, 48000)
+EXPORT_FORMATS = {
+    'wav': ('audio/wav', ['-c:a', 'pcm_s16le']),
+    'mp3': ('audio/mpeg', ['-c:a', 'libmp3lame', '-b:a', '192k']),
+    'flac': ('audio/flac', ['-c:a', 'flac']),
+    'm4a': ('audio/mp4', ['-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart']),
+}
 lock = threading.Lock()
 job = {}
 cancelled = threading.Event()
+models_lock = threading.Lock()
+models_run = {'state': 'idle', 'current': '', 'endpoint': '', 'current_have': 0,
+              'done': 0, 'total': 0, 'error': ''}
+models_thread = None
+models_cancel = threading.Event()
+
+
+def file_sha256(path):
+    digest = hashlib.sha256()
+    with path.open('rb') as handle:
+        for block in iter(lambda: handle.read(4 << 20), b''):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def model_status():
+    files = []
+    for name, size, checksum in MODEL_FILES:
+        path = MODEL_DIR / name
+        part = MODEL_DIR / (name + '.part')
+        have, state = 0, 'missing'
+        if path.is_file():
+            have = path.stat().st_size
+            state = 'ready' if have == size else 'invalid'
+        elif part.is_file():
+            have = min(part.stat().st_size, size)
+            state = 'partial'
+        files.append(dict(name=name, size=size, checksum=checksum, have=have, state=state))
+    with models_lock:
+        run = dict(models_run)
+    return dict(ready=all(item['state'] == 'ready' for item in files),
+                total=sum(item['size'] for item in files),
+                have=sum(item['have'] for item in files),
+                files=files, download=run, endpoints=list(MODEL_ENDPOINTS))
+
+
+def _download_file(url, part, size):
+    have = part.stat().st_size if part.is_file() else 0
+    headers = {'User-Agent': 'VoxStudio'}
+    if have:
+        headers['Range'] = f'bytes={have}-'
+    with urlopen(Request(url, headers=headers), timeout=30) as response:
+        mode = 'ab'
+        if have and response.status != 206:
+            mode, have = 'wb', 0
+        with models_lock:
+            models_run['endpoint'] = url.split('/resolve/')[0]
+        with part.open(mode) as out:
+            while True:
+                if models_cancel.is_set():
+                    raise InterruptedError
+                chunk = response.read(1 << 20)
+                if not chunk:
+                    break
+                out.write(chunk)
+                have += len(chunk)
+                with models_lock:
+                    models_run['current_have'] = have
+
+
+def models_worker():
+    global models_thread
+    try:
+        with models_lock:
+            models_run.update(state='running', error='', current='', current_have=0, done=0)
+        MODEL_DIR.mkdir(parents=True, exist_ok=True)
+        pending = [item for item in MODEL_FILES
+                   if not ((MODEL_DIR / item[0]).is_file() and (MODEL_DIR / item[0]).stat().st_size == item[1]
+                           and file_sha256(MODEL_DIR / item[0]) == item[2])]
+        with models_lock:
+            models_run['total'] = sum(size for _, size, _ in pending)
+        for name, size, checksum in pending:
+            path = MODEL_DIR / name
+            part = MODEL_DIR / (name + '.part')
+            if part.is_file() and part.stat().st_size > size:
+                part.unlink()
+            with models_lock:
+                models_run.update(current=name, state='running',
+                                  current_have=part.stat().st_size if part.is_file() else 0)
+            if not (part.is_file() and part.stat().st_size == size):
+                error = ''
+                for endpoint in MODEL_ENDPOINTS:
+                    if models_cancel.is_set():
+                        raise InterruptedError
+                    try:
+                        _download_file(f'{endpoint}/{MODEL_REPO}/resolve/{MODEL_REV}/{name}', part, size)
+                    except InterruptedError:
+                        raise
+                    except Exception as exc:
+                        error = str(exc) or type(exc).__name__
+                        continue
+                    if part.is_file() and part.stat().st_size == size:
+                        break
+                    error = '下载不完整'
+                else:
+                    raise RuntimeError(error or '模型下载失败')
+            with models_lock:
+                models_run['state'] = 'verifying'
+            if not part.is_file() or part.stat().st_size != size:
+                raise RuntimeError(f'{name} 下载不完整，已保留断点')
+            if file_sha256(part) != checksum:
+                part.unlink(missing_ok=True)
+                raise RuntimeError(f'{name} 校验失败，已删除损坏文件，请重试')
+            os.replace(part, path)
+            with models_lock:
+                models_run['done'] += size
+                models_run['current_have'] = 0
+                models_run['state'] = 'running'
+        with models_lock:
+            models_run.update(state='done', current='', current_have=0)
+    except InterruptedError:
+        with models_lock:
+            models_run.update(state='cancelled', current='', current_have=0)
+    except Exception as exc:
+        print('Model download failed:', exc, flush=True)
+        with models_lock:
+            models_run.update(state='error', error=str(exc) or '模型下载失败', current='')
+    finally:
+        with models_lock:
+            models_thread = None
+
+
+def start_models():
+    global models_thread
+    with models_lock:
+        if models_thread is not None:
+            return
+        models_cancel.clear()
+        models_run.update(state='starting', error='')
+        models_thread = threading.Thread(target=models_worker, daemon=True)
+        models_thread.start()
 
 
 def readiness():
-    if not VOLUME.is_mount() or not CONFIG.is_file():
-        return '请挂载配置的外置卷，并将 VOXCPM_VOLUME 指向该卷。'
+    if not VOLUME.is_dir() or not os.access(VOLUME, os.W_OK):
+        return f'数据目录不可写：{VOLUME}。请设置环境变量 VOXCPM_VOLUME 或运行 deploy/quick_start.sh。'
+    if not CONFIG.is_file():
+        return '缺少部署脚本，请先在项目目录运行 deploy/quick_start.sh。'
     check = subprocess.run(['/bin/bash', '-ec', 'source "$1"; require_ready', 'bash', CONFIG],
                            capture_output=True, text=True)
     if check.returncode:
         return check.stderr.strip() or '请检查 VoxCPM2 部署目录。'
     if not shutil.which('ffmpeg'):
-        return '未找到 FFmpeg。'
+        return '未找到 FFmpeg，请先安装：brew install ffmpeg'
     return ''
 
 
 def audio_info(path):
     with wave.open(str(path), 'rb') as wav:
         return wav.getnframes() / wav.getframerate()
+
+
+def export_audio(source, fmt, rate):
+    # The stored result.wav stays canonical; conversions happen only on download.
+    _, codec = EXPORT_FORMATS[fmt]
+    with tempfile.TemporaryDirectory(dir=ROOT / 'tmp') as temp:
+        target = Path(temp) / ('audio.' + fmt)
+        done = subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-y', '-i', str(source),
+                               '-vn', '-ac', '1', '-ar', str(rate), *codec, str(target)],
+                              capture_output=True, timeout=180)
+        if done.returncode or not target.is_file() or not target.stat().st_size:
+            raise RuntimeError(done.stderr.decode(errors='ignore').strip() or 'FFmpeg 导出失败')
+        return target.read_bytes()
 
 
 @lru_cache(maxsize=2048)
@@ -258,9 +431,13 @@ class Handler(BaseHTTPRequestHandler):
             with lock:
                 status = job.copy()
             names = voice_names()
+            models = model_status()
             return self.send_data(dict(engine='VoxStudio', error=readiness(), items=history(), job=status,
                                        voices=names, custom=[name for name in names if name not in PRESETS],
-                                       languages=translate.languages(MODEL)))
+                                       languages=translate.languages(MODEL),
+                                       translation=translate.status(MODEL),
+                                       models=dict(ready=models['ready'], have=models['have'],
+                                                   total=models['total'], download=models['download'])))
         if self.path.startswith('/voices/'):
             path = voice_path(unquote(self.path.removeprefix('/voices/')))
             if path and path.is_file():
@@ -270,6 +447,8 @@ class Handler(BaseHTTPRequestHandler):
             with lock:
                 status = job.copy()
             return self.send_data(status)
+        if self.path == '/api/models':
+            return self.send_data(model_status())
         assets = {'/': ('index.html','text/html; charset=utf-8'), '/style.css': ('style.css','text/css'),
                   '/app.js': ('app.js','text/javascript'), '/wave.js': ('wave.js','text/javascript')}
         assets['/listen.js'] = ('listen.js','text/javascript')
@@ -281,6 +460,22 @@ class Handler(BaseHTTPRequestHandler):
             file = RESULTS / match[1] / (match[2]+'.wav')
             if file.is_file():
                 return self.send_data(file.read_bytes(), 'audio/wav')
+        path, _, query = self.path.partition('?')
+        match = re.fullmatch(r'/audio/([a-zA-Z0-9._-]+)/export', path)
+        if match and (match[1] in PREVIEWS or re.fullmatch(r'studio\.\d+-[0-9a-f]+', match[1])):
+            file = RESULTS / match[1] / 'result.wav'
+            if not file.is_file():
+                return self.send_error(404)
+            params = parse_qs(query)
+            fmt = (params.get('format') or ['wav'])[0]
+            rate = (params.get('rate') or ['48000'])[0]
+            if fmt not in EXPORT_FORMATS or not rate.isdigit() or int(rate) not in EXPORT_RATES:
+                return self.send_error(400)
+            try:
+                data = export_audio(file, fmt, int(rate))
+            except (RuntimeError, OSError, subprocess.SubprocessError):
+                return self.send_error(500)
+            return self.send_data(data, EXPORT_FORMATS[fmt][0])
         self.send_error(404)
 
     def save_voice(self, data):
@@ -338,6 +533,14 @@ class Handler(BaseHTTPRequestHandler):
                     if job.get('id') == raw.decode() and job.get('state') == 'running':
                         cancelled.set()
                 return self.send_data({})
+            if self.path == '/api/models/download':
+                if not VOLUME.is_dir() or not os.access(VOLUME, os.W_OK):
+                    raise ValueError(f'数据目录不可写：{VOLUME}')
+                start_models()
+                return self.send_data(model_status())
+            if self.path == '/api/models/cancel':
+                models_cancel.set()
+                return self.send_data(model_status())
             error = readiness()
             if error:
                 raise ValueError(error)

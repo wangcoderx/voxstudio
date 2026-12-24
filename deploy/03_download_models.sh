@@ -1,16 +1,21 @@
 #!/usr/bin/env bash
+# 命令行下载模型（网页里的“下载模型”按钮等价且更省事）。
+# 可选：VOXCPM_MODEL_SOURCE=/path/to/models 从本地目录或 U 盘拷贝。
 set -euo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/00_config.sh"
 
 require_volume
-[[ -d "$MODELS" && -d "$TEMP_DIR" ]] || fail "请先执行 01_prepare.sh"
+mkdir -p "$MODELS" "$TEMP_DIR"
 export TMPDIR="$TEMP_DIR/"
-MODEL_ENDPOINT="${VOXCPM_HF_ENDPOINT:-https://huggingface.co}"
+MODEL_SOURCE="${VOXCPM_MODEL_SOURCE:-}"
+ENDPOINTS=()
+[[ -n "${VOXCPM_HF_ENDPOINT:-}" ]] && ENDPOINTS+=("${VOXCPM_HF_ENDPOINT%/}")
+ENDPOINTS+=("https://hf-mirror.com" "https://huggingface.co")
 
 check_file() {
     local path="$1" bytes="$2" checksum="$3"
     [[ -f "$path" && "$(stat -f '%z' "$path")" == "$bytes" ]] || return 1
-    printf '%s  %s\n' "$checksum" "$path" | shasum -a 256 -c -
+    printf '%s  %s\n' "$checksum" "$path" | shasum -a 256 -c - >/dev/null
 }
 
 download_model() {
@@ -21,17 +26,39 @@ download_model() {
     if [[ -e "$target" ]]; then
         check_file "$target" "$bytes" "$checksum" ||
             fail "现有模型不完整或校验失败，请检查或移动该文件：$target"
+        printf '模型已就绪：%s\n' "$target"
         return
     fi
 
-    # 已完整下载的临时文件可直接校验并恢复，部分下载则断点续传。
-    if [[ ! -f "$partial" || "$(stat -f '%z' "$partial")" != "$bytes" ]]; then
-        curl --fail --location --retry 3 --retry-delay 2 --connect-timeout 30 \
-            --continue-at - --output "$partial" \
-            "$MODEL_ENDPOINT/$MODEL_REPO/resolve/$MODEL_REV/$name"
+    if [[ -n "$MODEL_SOURCE" ]]; then
+        [[ -f "$MODEL_SOURCE/$name" ]] || fail "本地源缺少文件：$MODEL_SOURCE/$name"
+        printf '从本地源复制：%s\n' "$MODEL_SOURCE/$name"
+        if ! check_file "$MODEL_SOURCE/$name" "$bytes" "$checksum"; then
+            fail "本地源文件校验失败：$MODEL_SOURCE/$name"
+        fi
+        rm -f "$partial"
+        cp "$MODEL_SOURCE/$name" "$partial"
+    else
+        if [[ ! -f "$partial" || "$(stat -f '%z' "$partial")" -gt "$bytes" ]]; then
+            rm -f "$partial"
+        fi
+        local ok="" endpoint
+        for endpoint in "${ENDPOINTS[@]}"; do
+            printf '下载 %s（%s）\n' "$name" "$endpoint"
+            if curl --fail --location --retry 3 --retry-delay 2 --connect-timeout 30 \
+                --continue-at - --output "$partial" \
+                "$endpoint/$MODEL_REPO/resolve/$MODEL_REV/$name" &&
+                [[ -f "$partial" && "$(stat -f '%z' "$partial")" == "$bytes" ]]; then
+                ok=1
+                break
+            fi
+            printf '该源失败，尝试下一个…\n' >&2
+        done
+        [[ -n "$ok" ]] || fail "下载失败，已保留断点：$partial"
     fi
+
     check_file "$partial" "$bytes" "$checksum" ||
-        fail "下载校验失败，保留 .part；如需重新下载，请先移走该临时文件：$partial"
+        fail "校验失败，保留 .part；如需重新下载，请先移走：$partial"
     mv "$partial" "$target"
     printf '模型就绪：%s\n' "$target"
 }
