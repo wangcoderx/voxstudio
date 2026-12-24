@@ -33,7 +33,7 @@
       <div id="voices" role="group" aria-label="选择参考音色" hidden></div>
       <div class="sample" id="sample">
         <div id="refView" hidden>
-          <div class="row filename"><i data-icon="file"></i><span id="fileName"></span><button id="remove" aria-label="移除音频" title="移除音频"><i data-icon="x"></i></button></div>
+          <div class="row filename"><i data-icon="file"></i><span id="fileName"></span><button id="saveVoice" class="outline" title="保存为我的音色" hidden><i data-icon="bookmark"></i><span id="saveVoiceLabel">保存音色</span></button><button id="remove" aria-label="移除音频" title="移除音频"><i data-icon="x"></i></button></div>
           <div class="row reference">
             <button class="round" id="refPlay" aria-label="播放原始声音"><i data-icon="play"></i></button>
             <div class="waveSeek"><canvas id="bars"></canvas><input type="range" id="refSeek" aria-label="原声播放进度" min="0" max="1000" value="0"></div>

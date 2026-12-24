@@ -12,6 +12,7 @@ const paths={
   upload:'M12 16V3m-5 5 5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4',
   download:'M12 3v13m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4',
   file:'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M8 13v3m4-5v7m4-5v3',
+  bookmark:'M6 3h12a1.5 1.5 0 0 1 1.5 1.5V21l-7.5-4.3L4.5 21V4.5A1.5 1.5 0 0 1 6 3z',
   x:'M6 6l12 12M6 18 18 6',
   cloud:'M6 18H5A4.5 4.5 0 0 1 4 9a8 8 0 0 1 15 1 4 4 0 0 1 0 8h-1M12 21V11m-4 4 4-4 4 4',
   type:'M4 7V4h16v3M12 4v16M8 20h8',
@@ -37,7 +38,7 @@ document.querySelectorAll('[data-icon]').forEach(node=>node.outerHTML=icon(node.
 const animate=drawVoice($('art'))
 const ref=new Audio(), result=new Audio()
 let samples, reference, output, busy=false, preparing=false, recorder, engineError, currentJob
-let voices=[],activeVoice=null
+let voices=[],customVoices=[],activeVoice=null
 let toastTimer
 function toast(message){
   $('toast').textContent=message
@@ -62,15 +63,16 @@ const liveText=()=>{
   if(translating||translationError) return null
   return $('translated').value.trim()
 }
+async function blobBase64(blob){
+  const bytes=new Uint8Array(await blob.arrayBuffer())
+  let binary=''
+  for(let i=0;i<bytes.length;i+=0x8000) binary+=String.fromCharCode(...bytes.subarray(i,i+0x8000))
+  return btoa(binary)
+}
 async function liveRequest(text){
   const request={text,voice:activeVoice,name:$('fileName').textContent}
   if(!activeVoice){
-    if(!audioCache) audioCache=(async()=>{
-      const bytes=new Uint8Array(await reference.arrayBuffer())
-      let binary=''
-      for(let i=0;i<bytes.length;i+=0x8000) binary+=String.fromCharCode(...bytes.subarray(i,i+0x8000))
-      return btoa(binary)
-    })()
+    if(!audioCache) audioCache=blobBase64(reference)
     request.audio=await audioCache
   }
   return request
@@ -147,10 +149,14 @@ for(const id of ['text','translated']){
 }
 function render(){
   const locked=busy||!!recorder||preparing
-  for(const button of $('voices').children){
+  for(const button of $('voices').querySelectorAll('button[data-voice]')){
     button.disabled=locked
     button.setAttribute('aria-pressed',String(button.dataset.voice===activeVoice))
   }
+  for(const button of $('voices').querySelectorAll('.voiceDelete')) button.disabled=locked
+  $('saveVoice').hidden=!reference||!!recorder||preparing
+  $('saveVoice').disabled=locked||!!activeVoice
+  $('saveVoiceLabel').textContent=activeVoice?'已存为音色':'保存音色'
   const {target,original,source}=meta()
   const value=$('translated').value
   const long=value.length>2000
@@ -279,15 +285,123 @@ async function chooseVoice(name){
   }catch(e){toast(e.message)}
   finally{preparing=false;render()}
 }
-function setupVoices(list){
+function setupVoices(list,saved=[]){
   voices=list
+  customVoices=saved
+  $('voices').replaceChildren()
   $('voices').hidden=!voices.length
   for(const name of voices){
+    if(!customVoices.includes(name)){
+      const btn=voiceButton(name)
+      btn.onclick=()=>chooseVoice(name)
+      $('voices').append(btn)
+      continue
+    }
+    const cell=document.createElement('div')
+    cell.className='voiceCell'
     const btn=voiceButton(name)
     btn.onclick=()=>chooseVoice(name)
-    $('voices').append(btn)
+    const del=document.createElement('button')
+    del.className='voiceDelete'
+    del.title=del.ariaLabel='删除音色 '+name
+    del.innerHTML=icon('x')
+    del.onclick=()=>deleteVoice(name)
+    cell.append(btn,del)
+    $('voices').append(cell)
   }
 }
+function dialogButton(label,className,action){
+  const btn=document.createElement('button')
+  btn.className=className
+  btn.textContent=label
+  btn.onclick=action
+  return btn
+}
+function confirmDialog(title,message,label){
+  return new Promise(resolve=>{
+    dialog(title)
+    let settled=false
+    const finish=value=>{if(settled)return;settled=true;resolve(value)}
+    const note=document.createElement('p')
+    note.textContent=message
+    const row=document.createElement('div')
+    row.className='dialogActions row'
+    $('dialog').addEventListener('close',()=>finish(false),{once:true})
+    row.append(
+      dialogButton('取消','outline',()=>{finish(false);$('dialog').close()}),
+      dialogButton(label,'primary action',()=>{finish(true);$('dialog').close()}))
+    $('content').append(note,row)
+  })
+}
+function nameDialog(title,message,value){
+  return new Promise(resolve=>{
+    dialog(title)
+    let settled=false
+    const finish=result=>{if(settled)return;settled=true;resolve(result)}
+    const note=document.createElement('p')
+    note.textContent=message
+    const input=document.createElement('input')
+    input.id='voiceName'
+    input.maxLength=24
+    input.autocomplete='off'
+    input.placeholder='例如：我的声音'
+    input.value=value
+    const row=document.createElement('div')
+    row.className='dialogActions row'
+    const ok=dialogButton('保存音色','primary action',()=>{const name=input.value.trim();finish(name);$('dialog').close()})
+    ok.disabled=!input.value.trim()
+    input.oninput=()=>ok.disabled=!input.value.trim()
+    input.onkeydown=event=>{if(event.key==='Enter'&&!ok.disabled)ok.click()}
+    $('dialog').addEventListener('close',()=>finish(null),{once:true})
+    row.append(dialogButton('取消','outline',()=>{finish(null);$('dialog').close()}),ok)
+    $('content').append(note,input,row)
+    input.focus()
+    input.select()
+  })
+}
+async function saveAudioVoice(name,audio,overwrite=false){
+  const response=await api('voices',JSON.stringify({name,audio,overwrite}))
+  if(response.conflict){
+    const replace=await confirmDialog('覆盖已有音色','已有名为“'+name+'”的音色，保存后将替换它的参考声音。','覆盖保存')
+    if(!replace) return null
+    return saveAudioVoice(name,audio,true)
+  }
+  return response
+}
+async function saveVoice(){
+  if(!reference||activeVoice) return
+  const name=await nameDialog('保存为我的音色','给这段参考声音起个名字，之后在音色列表里直接选用即可克隆。',$('fileName').textContent.replace(/\.[^.]+$/,'').trim().slice(0,24)||'我的音色')
+  if(!name) return
+  preparing=true;render()
+  try{
+    const result=await saveAudioVoice(name,await blobBase64(reference))
+    if(!result) return
+    setupVoices(result.voices,result.custom)
+    activeVoice=result.saved
+    audioCache=null
+    $('fileName').textContent=result.saved
+    toast('已保存音色“'+result.saved+'”，可直接选用')
+  }catch(e){toast(e.message||'保存失败，请检查外置硬盘。')}
+  finally{preparing=false;render()}
+}
+async function deleteVoice(name){
+  const confirmed=await confirmDialog('删除音色','删除后“'+name+'”将从音色列表移除，已生成的记录不受影响。','删除音色')
+  if(!confirmed) return
+  try{
+    const response=await fetch('/api/voices/'+encodeURIComponent(name),{method:'DELETE',headers:{'X-Studio':'1'}})
+    const data=await response.json()
+    if(!response.ok) throw Error(data.message||'请求失败')
+    setupVoices(data.voices,data.custom)
+    if(activeVoice===name){
+      activeVoice=null
+      audioCache=null
+      if(live.enabled) live.voiceChanged()
+    }
+    toast('已删除音色“'+name+'”')
+  }catch(e){toast(e.message||'删除失败，请检查外置硬盘。')}
+  render()
+}
+$('saveVoice').onclick=()=>saveVoice()
 $('download').onclick=async()=>{
   const item=output
   dialog('选择导出音色')
@@ -514,12 +628,7 @@ async function generate(request){
       const translation=$('target').value?meta():null
       const text=translation?$('translated').value:$('text').value
       request={name:$('fileName').textContent,text,voice:activeVoice,translation}
-      if(!activeVoice) request.audio=await new Promise((resolve,reject)=>{
-        const reader=new FileReader()
-        reader.onload=()=>resolve(reader.result.split(',')[1])
-        reader.onerror=reject
-        reader.readAsDataURL(reference)
-      })
+      if(!activeVoice) request.audio=await blobBase64(reference)
     }
     const {id}=await api('generate',JSON.stringify(request))
     if(innerWidth<791) $('result').scrollIntoView({behavior:'smooth'})
@@ -538,7 +647,7 @@ $('dialog').onclick=e=>{
 }
 $('help').onclick=()=>{
   dialog('使用帮助')
-  $('content').innerHTML='<strong>准备原始声音</strong><p>在已配置的本地音色中选择，点击波形旁的播放键试听。也可以录制 5–15 秒清晰的单人讲话，或上传 WAV、MP3、M4A 等音频。录音满 15 秒自动结束。上传文件最大 50 MB、最长 10 分钟，超过 15 秒会自动截取约 11 秒。</p><strong>输入想听的内容</strong><p>直接输入文字，或导入 UTF-8 格式的 TXT、MD 文件。默认按原文朗读。要换语言，在右侧下拉框选择“翻译为越南语”等选项。短句识别有误时，请在左侧手动选择原文语言。</p><strong>检查译文</strong><p>本地 NLLB-200 会自动翻译。请核对人名、数字和语气，直接修改译文后再克隆。更改原文、语言或重新翻译会覆盖手动编辑。翻译模型仅限非商业使用（CC BY-NC 4.0）。</p><strong>实时朗读</strong><p>点击“实时朗读”后，输入或追加文字并在停顿约 0.6 秒后自动用所选音色试听。试听按句排队，不重复已播内容；修改已读文字、切换音色或关闭模式会停止过时的播放。开启时不会自动朗读已有稿件，翻译完成后朗读可编辑的译文。实时试听不写入生成历史，正式导出仍使用“开始克隆”。</p><strong>试听与下载</strong><p>点击开始克隆。长文会分段生成并自动拼接，下载为 48 kHz WAV。右侧保留最近一次完成的结果，修改输入后可再次生成。点击“选择音色并导出”，可按右侧已生成的朗读稿换音色下载。左侧修改过的稿件需先重新克隆。倍速仅用于试听。</p><strong>本地存储</strong><p>原文、朗读稿和对应的参考声音保存在外置硬盘 VoxCPM2/outputs 目录。请在使用时保持硬盘连接。</p>'
+  $('content').innerHTML='<strong>准备原始声音</strong><p>在已配置的本地音色中选择，点击波形旁的播放键试听。也可以录制 5–15 秒清晰的单人讲话，或上传 WAV、MP3、M4A 等音频。录音满 15 秒自动结束。上传文件最大 50 MB、最长 10 分钟，超过 15 秒会自动截取约 11 秒。</p><strong>保存我的音色</strong><p>上传或录制好参考声音后，点击文件名旁的“保存音色”并命名，音频会保存到外置硬盘 VoxCPM2/voices/studio 目录，以后打开页面可直接在音色列表里选用，无需重新上传。保存的自定义音色可点击其右侧的 × 删除，同名保存时会询问是否覆盖。</p><strong>输入想听的内容</strong><p>直接输入文字，或导入 UTF-8 格式的 TXT、MD 文件。默认按原文朗读。要换语言，在右侧下拉框选择“翻译为越南语”等选项。短句识别有误时，请在左侧手动选择原文语言。</p><strong>检查译文</strong><p>本地 NLLB-200 会自动翻译。请核对人名、数字和语气，直接修改译文后再克隆。更改原文、语言或重新翻译会覆盖手动编辑。翻译模型仅限非商业使用（CC BY-NC 4.0）。</p><strong>实时朗读</strong><p>点击“实时朗读”后，输入或追加文字并在停顿约 0.6 秒后自动用所选音色试听。试听按句排队，不重复已播内容；修改已读文字、切换音色或关闭模式会停止过时的播放。开启时不会自动朗读已有稿件，翻译完成后朗读可编辑的译文。实时试听不写入生成历史，正式导出仍使用“开始克隆”。</p><strong>试听与下载</strong><p>点击开始克隆。长文会分段生成并自动拼接，下载为 48 kHz WAV。右侧保留最近一次完成的结果，修改输入后可再次生成。点击“选择音色并导出”，可按右侧已生成的朗读稿换音色下载。左侧修改过的稿件需先重新克隆。倍速仅用于试听。</p><strong>本地存储</strong><p>原文、朗读稿和对应的参考声音保存在外置硬盘 VoxCPM2/outputs 目录。请在使用时保持硬盘连接。</p>'
 }
 $('history').onclick=async()=>{
   try{
@@ -567,7 +676,7 @@ async function init(){
   try{
     const state=await api('state')
     setupLanguages(state.languages)
-    setupVoices(state.voices)
+    setupVoices(state.voices,state.custom||[])
     engineError=state.error
     $('online').classList.toggle('ready',!engineError)
     $('status').textContent=engineError?'引擎不可用':'本地引擎就绪'

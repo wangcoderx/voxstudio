@@ -18,14 +18,14 @@ mkdir -p "$VOXCPM_VOLUME/VoxCPM2/deploy"
 cp deploy/*.sh "$VOXCPM_VOLUME/VoxCPM2/deploy/"
 ```
 
-3. 如需本地参考音色，将有授权的 WAV 文件放入 `$VOXCPM_VOLUME/VoxCPM2/voices/studio/`，文件名只使用英文字母、数字、短横线或下划线。也可以直接在网页录音或上传。
+3. 参考音色存放于 `$VOXCPM_VOLUME/VoxCPM2/voices/studio/`。可将有授权的 WAV 文件直接放入该目录，也可以直接在网页录音或上传音频，再点击文件名旁的“保存音色”命名保存；音色会以 16 kHz 单声道 WAV 存回同一目录，名称支持 1–24 位中英文、数字、空格、短横线、下划线或点号。保存的音色随后可在音色列表直接选用，点击其右侧的 × 可删除。
 4. 执行 `python3 studio.py`，打开 http://127.0.0.1:8862。实时 worker 需先执行 `python3 build_live.py`，使用相同固定版本引擎及编译环境。
 
 离线翻译是独立可选模块，需另行部署符合许可的 NLLB CTranslate2 模型及 tokenizer 到 `translation/nllb`，并安装 `ctranslate2 sentencepiece py3langid`。
 
 ## 发布范围
 
-本仓库保留 UI、Python 服务、C++ worker 源码和可复现的推理部署脚本，不包含模型权重、真实录音、参考音色和本机历史输出。实时功能依赖已编译的上游引擎，需要在目标设备提供模型后验证。
+本仓库保留 UI、Python 服务、C++ worker 源码和可复现的推理部署脚本，不包含模型权重、真实录音、参考音色和本机历史输出；`.gitignore` 已排除 `voices/`、`outputs/` 与常见音频文件，保存的自定义音色仅留在本机外置卷。实时功能依赖已编译的上游引擎，需要在目标设备提供模型后验证。
 
 ## 上游
 

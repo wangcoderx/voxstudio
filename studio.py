@@ -20,6 +20,7 @@ from live import Live
 from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import unquote
 from urllib.request import urlopen
 
 APP = Path(__file__).resolve().parent
@@ -27,7 +28,21 @@ VOLUME = Path(os.getenv('VOXCPM_VOLUME', '/Volumes/VoxCPMData'))
 ROOT = VOLUME / 'VoxCPM2'
 live = Live(ROOT)
 RESULTS = ROOT / 'outputs'
-VOICES = {path.stem: path for path in (ROOT / 'voices/studio').glob('*.wav') if re.fullmatch(r'[A-Za-z0-9_-]+', path.stem)}
+PRESETS = ()
+VOICE_DIR = ROOT / 'voices/studio'
+VOICE_NAME = re.compile(r'[\w\u4e00-\u9fff][\w\u4e00-\u9fff .-]{0,23}')
+
+
+def voice_path(name):
+    return VOICE_DIR / (name + '.wav') if VOICE_NAME.fullmatch(name) else None
+
+
+def voice_names():
+    # Reserved preset names come first, then user voices sorted by name.
+    builtin = [name for name in PRESETS if voice_path(name).is_file()]
+    custom = sorted(path.stem for path in VOICE_DIR.glob('*.wav')
+                    if path.stem not in PRESETS and VOICE_NAME.fullmatch(path.stem))
+    return builtin + custom
 MODEL = ROOT / 'translation/nllb'
 CONFIG = ROOT / 'deploy/00_config.sh'
 PORT = int(os.getenv('VOXSTUDIO_PORT', '8862'))
@@ -61,7 +76,7 @@ def audio_info(path):
 def identify(ref, modified, size, presets):
     # Recognize earlier results by exact reference audio, never by the upload filename.
     for name, length, _ in presets:
-        if length == size and ref.read_bytes() == VOICES[name].read_bytes():
+        if length == size and ref.read_bytes() == voice_path(name).read_bytes():
             return name
     return None
 
@@ -71,7 +86,7 @@ def history():
     if not RESULTS.is_dir():
         return entries
     presets = tuple((name, path.stat().st_size, path.stat().st_mtime_ns)
-                    for name, path in VOICES.items() if path.is_file())
+                    for name in voice_names() if (path := voice_path(name)).is_file())
     directories = sorted(RESULTS.glob('studio.*'), key=lambda p: p.name, reverse=True)
     for folder in directories + [RESULTS / name for name in PREVIEWS]:
         try:
@@ -242,11 +257,12 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == '/api/state':
             with lock:
                 status = job.copy()
+            names = voice_names()
             return self.send_data(dict(engine='VoxStudio', error=readiness(), items=history(), job=status,
-                                       voices=[name for name, path in VOICES.items() if path.is_file()],
+                                       voices=names, custom=[name for name in names if name not in PRESETS],
                                        languages=translate.languages(MODEL)))
         if self.path.startswith('/voices/'):
-            path = VOICES.get(self.path.removeprefix('/voices/'))
+            path = voice_path(unquote(self.path.removeprefix('/voices/')))
             if path and path.is_file():
                 return self.send_data(path.read_bytes(), 'audio/wav')
             return self.send_error(404)
@@ -266,6 +282,48 @@ class Handler(BaseHTTPRequestHandler):
             if file.is_file():
                 return self.send_data(file.read_bytes(), 'audio/wav')
         self.send_error(404)
+
+    def save_voice(self, data):
+        name = str(data.get('name', '')).strip()
+        if not VOICE_NAME.fullmatch(name):
+            raise ValueError('音色名称仅支持 1 至 24 个中英文、数字或空格，且不能包含路径符号。')
+        if name in PRESETS:
+            raise ValueError('内置音色不可覆盖，请换一个名称。')
+        audio = base64.b64decode(str(data.get('audio', '')), validate=True)
+        with wave.open(io.BytesIO(audio), 'rb') as ref:
+            if ref.getparams()[:3] != (1, 2, 16000) or not 16000 <= ref.getnframes() <= 240000:
+                raise ValueError('请重新导入参考声音。')
+        target = VOICE_DIR / (name + '.wav')
+        if target.exists() and not data.get('overwrite'):
+            return dict(message=f'已有名为“{name}”的音色，是否覆盖？', conflict=True)
+        VOICE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+        temp = target.with_name(target.name + '.tmp')
+        temp.write_bytes(audio)
+        os.replace(temp, target)
+        names = voice_names()
+        return dict(voices=names, custom=[item for item in names if item not in PRESETS], saved=name)
+
+    def do_DELETE(self):
+        if not self.local() or self.headers.get('X-Studio') != '1':
+            return self.send_error(403)
+        try:
+            if not self.path.startswith('/api/voices/'):
+                return self.send_error(404)
+            name = unquote(self.path.removeprefix('/api/voices/'))
+            if name in PRESETS:
+                raise ValueError('内置音色不可删除。')
+            path = voice_path(name)
+            if not path:
+                raise ValueError('音色名称无效。')
+            if not path.is_file():
+                raise ValueError('音色不存在，可能已被删除。')
+            path.unlink()
+            names = voice_names()
+            self.send_data(dict(voices=names, custom=[item for item in names if item not in PRESETS]))
+        except ValueError as exc:
+            self.send_data(dict(message=str(exc)), code=400)
+        except OSError:
+            self.send_data(dict(message='无法删除音色，请检查外置硬盘。'), code=400)
 
     def do_POST(self):
         if not self.local() or self.headers.get('X-Studio') != '1':
@@ -290,6 +348,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_data(translate.translate(MODEL, json.loads(raw)))
             if self.path == '/api/warm':
                 return live.serve(self, [], None, job)
+            if self.path == '/api/voices':
+                return self.send_data(self.save_voice(json.loads(raw)))
             if self.path not in ('/api/generate','/api/live'):
                 return self.send_error(404)
             data = json.loads(raw)
@@ -300,10 +360,11 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError('请输入 1 至 2000 字的合成文本。')
             voice = data.get('voice')
             if voice:
-                if voice not in VOICES or not VOICES[voice].is_file():
+                path = voice_path(voice)
+                if not path or not path.is_file():
                     raise ValueError('音色不可用，请检查外置硬盘。')
                 data['name'] = voice
-                data['audio'] = VOICES[voice].read_bytes()
+                data['audio'] = path.read_bytes()
             else:
                 data['name'] = str(data['name'])[:200]
                 data['audio'] = base64.b64decode(data['audio'], validate=True)

@@ -194,3 +194,16 @@ dialog::backdrop{background:#25254048;backdrop-filter:blur(4px)}
  #format{font-size:11px;gap:3px}
 }
 @media(max-width:390px){#voices .initial{display:none}#voices button{height:35px}#content .exportVoice{gap:6px;padding-inline:7px}.exportVoice small{padding:2px 5px}}
+#voices .voiceCell{display:flex;gap:5px;min-width:0}
+#voices .voiceCell>button[data-voice]{flex:1;min-width:0;justify-content:center}
+#voices .voiceDelete{flex:none;width:32px;padding:6px;color:#9492ac;border:1px solid #e3e3ee;border-radius:10px}
+#voices .voiceDelete svg{width:14px;height:14px}
+#voices .voiceDelete:hover{color:#c2455b;border-color:#efc4cb;background:#fff7f8}
+#saveVoice{height:28px;margin-left:auto;padding:0 10px;font-size:12px;gap:5px}
+#saveVoice svg{width:14px;height:14px}
+.filename #saveVoice span{overflow:visible}
+.filename #saveVoice:not([hidden])~#remove{margin-left:0}
+#content #voiceName{width:100%;margin-top:14px;padding:11px 13px;border:1px solid #dedfe8;border-radius:10px;font-size:15px;outline:none}
+#content #voiceName:focus{border-color:#a48bff;box-shadow:0 0 0 3px #7045ef14}
+.dialogActions{gap:10px;justify-content:flex-end;margin-top:18px}
+.dialogActions .action{height:40px;margin-top:0;padding:0 18px;font-size:14px;border-radius:10px}
